@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>俄羅斯方塊</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        font-family: "Noto Sans TC", system-ui, sans-serif;
+        background: radial-gradient(circle at top, #222 0%, #111 50%, #090909 100%);
+      }
+      .game {
+        display: grid;
+        grid-template-columns: auto 180px;
+        gap: 20px;
+        align-items: start;
+        padding: 20px;
+        border-radius: 14px;
+        background: #151515;
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
+      }
+      canvas {
+        border: 2px solid #333;
+        background: #0a0a0a;
+      }
+      .panel h1 {
+        margin: 0 0 12px;
+        font-size: 24px;
+      }
+      .panel p {
+        margin: 6px 0;
+      }
+      .hint {
+        margin-top: 18px;
+        font-size: 13px;
+        color: #c7c7c7;
+        line-height: 1.5;
+      }
+      button {
+        margin-top: 14px;
+        width: 100%;
+        padding: 10px;
+        border: none;
+        border-radius: 8px;
+        background: #2f7dff;
+        color: white;
+        cursor: pointer;
+        font-weight: 600;
+      }
+      button:hover {
+        background: #4e91ff;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="game">
+      <canvas id="board" width="300" height="600"></canvas>
+      <div class="panel">
+        <h1>俄羅斯方塊</h1>
+        <p>分數：<strong id="score">0</strong></p>
+        <p>等級：<strong id="level">1</strong></p>
+        <button id="restart">重新開始</button>
+        <div class="hint">
+          <div>⬅️ ➡️：移動</div>
+          <div>⬇️：加速下降</div>
+          <div>⬆️：旋轉</div>
+          <div>空白鍵：瞬降</div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const COLS = 10;
+      const ROWS = 20;
+      const BLOCK = 30;
+      const EMPTY = null;
+      const CLEARING_COLOR = '#ff69b4';
+
+      const SHAPES = [
+        { color: '#00d8ff', matrix: [[1, 1, 1, 1]] },
+        { color: '#ffd500', matrix: [[1, 1], [1, 1]] },
+        { color: '#9d5cff', matrix: [[0, 1, 0], [1, 1, 1]] },
+        { color: '#35db77', matrix: [[0, 1, 1], [1, 1, 0]] },
+        { color: '#ff503f', matrix: [[1, 1, 0], [0, 1, 1]] },
+        { color: '#3f66ff', matrix: [[1, 0, 0], [1, 1, 1]] },
+        { color: '#ff9d00', matrix: [[0, 0, 1], [1, 1, 1]] },
+      ];
+
+      const canvas = document.getElementById('board');
+      const ctx = canvas.getContext('2d');
+      const scoreEl = document.getElementById('score');
+      const levelEl = document.getElementById('level');
+      const restartBtn = document.getElementById('restart');
+
+      let board;
+      let piece;
+      let score;
+      let level;
+      let dropTimer;
+      let lastTime;
+      let gameOver;
+      let clearLock = false;
+
+      function createBoard() {
+        return Array.from({ length: ROWS }, () => Array.from({ length: COLS }, () => EMPTY));
+      }
+
+      function randomPiece() {
+        const base = SHAPES[Math.floor(Math.random() * SHAPES.length)];
+        return {
+          x: Math.floor(COLS / 2) - Math.ceil(base.matrix[0].length / 2),
+          y: 0,
+          matrix: base.matrix.map((row) => [...row]),
+          color: base.color,
+        };
+      }
+
+      function drawCell(x, y, color) {
+        ctx.fillStyle = color;
+        ctx.fillRect(x * BLOCK, y * BLOCK, BLOCK, BLOCK);
+        ctx.strokeStyle = '#0f0f0f';
+        ctx.strokeRect(x * BLOCK, y * BLOCK, BLOCK, BLOCK);
+      }
+
+      function drawBoard() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        for (let y = 0; y < ROWS; y++) {
+          for (let x = 0; x < COLS; x++) {
+            const cell = board[y][x];
+            if (!cell) continue;
+            drawCell(x, y, cell.clearing ? CLEARING_COLOR : cell.color);
+          }
+        }
+      }
+
+      function drawPiece() {
+        piece.matrix.forEach((row, y) => {
+          row.forEach((value, x) => {
+            if (value) {
+              drawCell(piece.x + x, piece.y + y, piece.color);
+            }
+          });
+        });
+      }
+
+      function collide(testPiece = piece) {
+        return testPiece.matrix.some((row, y) =>
+          row.some((value, x) => {
+            if (!value) return false;
+            const newX = testPiece.x + x;
+            const newY = testPiece.y + y;
+            return (
+              newX < 0 ||
+              newX >= COLS ||
+              newY >= ROWS ||
+              (newY >= 0 && board[newY][newX] !== EMPTY)
+            );
+          }),
+        );
+      }
+
+      function merge() {
+        piece.matrix.forEach((row, y) => {
+          row.forEach((value, x) => {
+            if (!value) return;
+            const by = piece.y + y;
+            if (by >= 0) {
+              board[by][piece.x + x] = { color: piece.color, clearing: false };
+            }
+          });
+        });
+      }
+
+      async function clearLines() {
+        const fullRows = [];
+        for (let y = 0; y < ROWS; y++) {
+          if (board[y].every((cell) => cell !== EMPTY)) {
+            fullRows.push(y);
+          }
+        }
+
+        if (fullRows.length === 0) return;
+
+        clearLock = true;
+        fullRows.forEach((rowIndex) => {
+          board[rowIndex] = board[rowIndex].map((cell) => ({ ...cell, clearing: true }));
+        });
+        render();
+
+        await new Promise((resolve) => setTimeout(resolve, 220));
+
+        fullRows.forEach((rowIndex, offset) => {
+          board.splice(rowIndex - offset, 1);
+          board.unshift(Array.from({ length: COLS }, () => EMPTY));
+        });
+
+        score += [0, 100, 300, 500, 800][fullRows.length] || fullRows.length * 250;
+        level = Math.floor(score / 1000) + 1;
+        updatePanel();
+        clearLock = false;
+      }
+
+      function rotate() {
+        const rotated = piece.matrix[0].map((_, i) => piece.matrix.map((row) => row[i]).reverse());
+        const test = { ...piece, matrix: rotated };
+        if (!collide(test)) {
+          piece.matrix = rotated;
+          return;
+        }
+
+        for (const offset of [-1, 1, -2, 2]) {
+          test.x = piece.x + offset;
+          if (!collide(test)) {
+            piece.x = test.x;
+            piece.matrix = rotated;
+            return;
+          }
+        }
+      }
+
+      function drop() {
+        if (gameOver || clearLock) return;
+        piece.y += 1;
+        if (collide()) {
+          piece.y -= 1;
+          merge();
+          settle();
+        }
+        dropTimer = 0;
+      }
+
+      async function settle() {
+        await clearLines();
+        piece = randomPiece();
+        if (collide()) {
+          gameOver = true;
+          alert('遊戲結束！');
+        }
+      }
+
+      function updatePanel() {
+        scoreEl.textContent = String(score);
+        levelEl.textContent = String(level);
+      }
+
+      function render() {
+        drawBoard();
+        if (!gameOver) drawPiece();
+      }
+
+      function update(time = 0) {
+        if (gameOver) {
+          render();
+          return;
+        }
+        const delta = time - lastTime;
+        lastTime = time;
+        dropTimer += delta;
+        const interval = Math.max(130, 700 - (level - 1) * 55);
+        if (dropTimer > interval) drop();
+        render();
+        requestAnimationFrame(update);
+      }
+
+      function resetGame() {
+        board = createBoard();
+        piece = randomPiece();
+        score = 0;
+        level = 1;
+        dropTimer = 0;
+        lastTime = 0;
+        gameOver = false;
+        clearLock = false;
+        updatePanel();
+        requestAnimationFrame(update);
+      }
+
+      document.addEventListener('keydown', (event) => {
+        if (gameOver || clearLock) return;
+        if (event.key === 'ArrowLeft') {
+          piece.x -= 1;
+          if (collide()) piece.x += 1;
+        } else if (event.key === 'ArrowRight') {
+          piece.x += 1;
+          if (collide()) piece.x -= 1;
+        } else if (event.key === 'ArrowDown') {
+          drop();
+        } else if (event.key === 'ArrowUp') {
+          rotate();
+        } else if (event.code === 'Space') {
+          while (!collide()) piece.y += 1;
+          piece.y -= 1;
+          merge();
+          settle();
+        }
+      });
+
+      restartBtn.addEventListener('click', resetGame);
+
+      resetGame();
+    </script>
+  </body>
+</html>
